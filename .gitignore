@@ -1,0 +1,32 @@
+__pycache__/
+*.py[cod]
+*.so
+.ipynb_checkpoints/
+.env
+.venv/
+venv/
+env/
+
+# Данные и исходники (большие, не в git)
+data/
+DataserV4/
+Исходники/
+Исходники классификации/
+old code/
+
+# Артефакты обучения и MLflow
+runs/
+mlruns/
+mlflow.db
+artifacts/
+*.pt
+*.pth
+*.onnx
+weights/*.pt
+weights/*.pth
+weights/*.onnx
+
+# Прочее
+*.log
+.DS_Store
+Thumbs.db
