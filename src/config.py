@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 DEFAULT_DATASET_ROOT = "D:/ShelfVision/DataserV4"
+DEFAULT_CLASSIFIER_ROOT = "D:/ShelfVision/DatasetClassificationV1"
 
 WEIGHT_DIR = "weights"
 
@@ -62,6 +63,76 @@ FINETUNE_PRESETS: Dict[str, Dict[str, Any]] = {
     "backbone": {"freeze": 10, "lr0": 0.003, "note": "заморожен backbone"},
     "aggressive": {"freeze": 15, "lr0": 0.002, "note": "заморожено почти всё, кроме головы"},
 }
+
+# Классификатор брендов. batch подобран под GTX 1650 4 ГБ и image_size=384.
+# torchvision-веса скачиваются в кэш torch, resnet50d — через timm.
+CLASSIFIER_PRESETS: Dict[str, Dict[str, Any]] = {
+    "convnext_tiny": {
+        "arch": "convnext_tiny",
+        "batch": 8,
+        "lr": 1e-4,
+        "image_size": 384,
+        "note": "ConvNeXt-Tiny, torchvision",
+    },
+    "swin_t": {
+        "arch": "swin_t",
+        "batch": 4,
+        "lr": 1e-4,
+        "image_size": 384,
+        "note": "Swin Transformer Tiny, torchvision",
+    },
+    "efficientnet_v2_s": {
+        "arch": "efficientnet_v2_s",
+        "batch": 8,
+        "lr": 2e-4,
+        "image_size": 384,
+        "note": "EfficientNetV2-S, torchvision",
+    },
+    "resnet50d": {
+        "arch": "resnet50d",
+        "batch": 8,
+        "lr": 2e-4,
+        "image_size": 384,
+        "note": "ResNet-50d, timm",
+    },
+    # Быстрый baseline только для абляции дисбаланса, не для финальной матрицы.
+    "resnet18": {
+        "arch": "resnet18",
+        "batch": 32,
+        "lr": 3e-4,
+        "image_size": 384,
+        "note": "быстрый baseline для ablation",
+    },
+}
+
+# Те же режимы, что у детектора: full / partial / backbone / aggressive.
+# lr_mult и backbone_lr_mult задают дифференцированный learning rate.
+CLASSIFIER_FINETUNE_PRESETS: Dict[str, Dict[str, Any]] = {
+    "full": {
+        "lr_mult": 1.0,
+        "backbone_lr_mult": 0.1,
+        "note": "полное дообучение",
+    },
+    "partial": {
+        "lr_mult": 0.5,
+        "backbone_lr_mult": 0.05,
+        "note": "последний блок + голова",
+    },
+    "backbone": {
+        "lr_mult": 0.3,
+        "backbone_lr_mult": 0.0,
+        "note": "заморожен backbone, обучается только голова",
+    },
+    "aggressive": {
+        "lr_mult": 0.2,
+        "backbone_lr_mult": 0.0,
+        "note": "почти всё заморожено, маленький lr головы",
+    },
+}
+
+CLASSIFIER_FREEZE_MODES = tuple(CLASSIFIER_FINETUNE_PRESETS)
+CLASSIFIER_IMBALANCE_STRATEGIES = ("none", "sampler", "loss", "sampler_loss")
+
 
 def flatten_dict(data: Dict[str, Any], parent: str = "", sep: str = ".") -> Dict[str, Any]:
     """Разворачивает вложенный словарь в плоский (для mlflow.log_params)."""
@@ -112,6 +183,132 @@ class DataConfig:
 
 
 @dataclass
+class ClassifierDataConfig:
+    """Готовая папка классификатора: split/класс/изображения."""
+
+    root: str = DEFAULT_CLASSIFIER_ROOT
+    dataset_name: str = "shelf_classification"
+    dataset_version: str = "v1"
+    train_split: str = "train"
+    val_split: str = "valid"
+    test_split: str = "test"
+    excluded_classes: List[str] = field(default_factory=lambda: ["Unlabeled"])
+
+    @property
+    def dataset_dir(self) -> Path:
+        return resolve_path(self.root)
+
+    def splits(self) -> Dict[str, str]:
+        result = {"train": self.train_split, "val": self.val_split}
+        if self.test_split:
+            result["test"] = self.test_split
+        return result
+
+
+@dataclass
+class ClassifierAugmentConfig:
+    """Базовая и усиленная аугментация для классификатора.
+
+    Усиленная аугментация применяется выборочно к миноритарным классам:
+    это не раздувает датасет копиями и не меняет валидацию.
+    """
+
+    base_scale: Tuple[float, float] = (0.7, 1.0)
+    strong_scale: Tuple[float, float] = (0.5, 1.0)
+    rotation: float = 10.0
+    strong_rotation: float = 20.0
+    color_jitter: float = 0.2
+    strong_color_jitter: float = 0.4
+    random_erasing: float = 0.10
+    strong_random_erasing: float = 0.25
+    selective: bool = True
+    strong_quantile: float = 0.5
+
+
+@dataclass
+class ClassifierImbalanceConfig:
+    """Компенсация дисбаланса классов."""
+
+    strategy: str = "sampler_loss"
+    sampler_power: float = 0.5
+    loss_weighting: str = "sqrt_inverse"
+    beta: float = 0.999
+
+
+@dataclass
+class ClassifierConfig:
+    """Параметры обучения одного классификатора."""
+
+    arch: str = "resnet18"
+    image_size: int = 384
+    epochs: int = 25
+    batch: int = 32
+    lr: float = 3e-4
+    lr_mult: float = 1.0
+    backbone_lr_mult: float = 0.1
+    weight_decay: float = 1e-4
+    label_smoothing: float = 0.05
+    freeze_mode: str = "full"
+    warmup_epochs: int = 2
+    pretrained: bool = True
+    # На GTX 1650 AMP для классификатора даёт NaN на первом батче.
+    # Детекторы тоже учатся с amp=False; оставляем AMP опциональным.
+    amp: bool = False
+    # Windows + ????????? pagefile: ??????? ?????? ? shared memory error 1455.
+    # RAM ??????????? ? ?????????? 2 ??????? ??? overlap ???????? ??????.
+    workers: int = 2
+    device: str = "cuda"
+    seed: int = 42
+    patience: int = 7
+    preview_images: int = 8
+    project: str = str(PROJECT_ROOT / "runs" / "classifier")
+    name: str = "clf_exp"
+
+
+@dataclass
+class ClassifierExperimentConfig:
+    """Полный конфиг эксперимента классификатора."""
+
+    name: str = "clf_exp"
+    data: ClassifierDataConfig = field(default_factory=ClassifierDataConfig)
+    model: ClassifierConfig = field(default_factory=ClassifierConfig)
+    augment: ClassifierAugmentConfig = field(default_factory=ClassifierAugmentConfig)
+    imbalance: ClassifierImbalanceConfig = field(
+        default_factory=ClassifierImbalanceConfig
+    )
+    tags: Dict[str, str] = field(default_factory=dict)
+    seed: int = 42
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    def to_flat_dict(self) -> Dict[str, Any]:
+        return flatten_dict(self.to_dict())
+
+    def save(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            yaml.safe_dump(self.to_dict(), allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        return path
+
+    @classmethod
+    def load(cls, path: str | Path) -> "ClassifierExperimentConfig":
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        return cls(
+            name=raw.get("name", "clf_exp"),
+            data=ClassifierDataConfig(**raw.get("data", {})),
+            model=ClassifierConfig(**raw.get("model", {})),
+            augment=ClassifierAugmentConfig(**raw.get("augment", {})),
+            imbalance=ClassifierImbalanceConfig(**raw.get("imbalance", {})),
+            tags=raw.get("tags", {}) or {},
+            seed=raw.get("seed", 42),
+        )
+
+
+@dataclass
 class AugmentConfig:
     """Аугментации Ultralytics (для YOLO / RT-DETR)."""
 
@@ -152,7 +349,7 @@ class DetectorConfig:
     freeze: int = 0
     freeze_mode: str = "full"
     amp: bool = True
-    workers: int = 2
+    workers: int = 0
     device: str = "0"
     seed: int = 42
     project: str = str(PROJECT_ROOT / "runs" / "detect")
@@ -342,6 +539,59 @@ def build_yolo_experiment(
         tags={
             "detector.preset": detector_preset,
             "finetune.preset": finetune_preset,
+            "dataset.name": data.dataset_name,
+            "dataset.version": data.dataset_version,
+        },
+    )
+
+
+def build_classifier_experiment(
+    model_preset: str = "resnet18",
+    freeze_mode: str = "full",
+    data: Optional[ClassifierDataConfig] = None,
+    name: Optional[str] = None,
+    imbalance_strategy: str = "sampler_loss",
+    selective_aug: bool = True,
+    **overrides: Any,
+) -> ClassifierExperimentConfig:
+    """Собирает конфиг классификатора из пресета архитектуры и режима."""
+    if model_preset not in CLASSIFIER_PRESETS:
+        raise ValueError(
+            f"Неизвестная модель '{model_preset}'. Доступно: {sorted(CLASSIFIER_PRESETS)}"
+        )
+    if freeze_mode not in CLASSIFIER_FREEZE_MODES:
+        raise ValueError(
+            f"Неизвестный freeze_mode '{freeze_mode}'. "
+            f"Доступно: {list(CLASSIFIER_FREEZE_MODES)}"
+        )
+    if imbalance_strategy not in CLASSIFIER_IMBALANCE_STRATEGIES:
+        raise ValueError(
+            f"Неизвестная стратегия дисбаланса '{imbalance_strategy}'. "
+            f"Доступно: {list(CLASSIFIER_IMBALANCE_STRATEGIES)}"
+        )
+
+    data = data or ClassifierDataConfig()
+    model_kwargs = dict(CLASSIFIER_PRESETS[model_preset])
+    model_kwargs.pop("note", None)
+    finetune_kwargs = dict(CLASSIFIER_FINETUNE_PRESETS[freeze_mode])
+    finetune_kwargs.pop("note", None)
+    model_kwargs.update(finetune_kwargs)
+    model_kwargs.update(overrides)
+    model_kwargs["freeze_mode"] = freeze_mode
+    model_kwargs["name"] = name or (
+        f"{model_preset}__{freeze_mode}__{imbalance_strategy}"
+    )
+    return ClassifierExperimentConfig(
+        name=model_kwargs["name"],
+        data=data,
+        model=ClassifierConfig(**model_kwargs),
+        augment=ClassifierAugmentConfig(selective=selective_aug),
+        imbalance=ClassifierImbalanceConfig(strategy=imbalance_strategy),
+        tags={
+            "classifier.arch": model_preset,
+            "classifier.freeze_mode": freeze_mode,
+            "classifier.imbalance": imbalance_strategy,
+            "classifier.selective_aug": str(selective_aug),
             "dataset.name": data.dataset_name,
             "dataset.version": data.dataset_version,
         },
