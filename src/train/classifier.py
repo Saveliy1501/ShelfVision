@@ -735,7 +735,15 @@ def train_classifier(
         len(class_names),
         pretrained=cfg.model.pretrained,
         freeze_mode=cfg.model.freeze_mode,
-    ).to(device)
+    )
+    if cfg.model.init_weights:
+        init_path = resolve_path(cfg.model.init_weights)
+        if init_path.exists():
+            checkpoint = torch.load(init_path, map_location="cpu")
+            state = checkpoint.get("state_dict", checkpoint)
+            model.load_state_dict(state, strict=False)
+            print(f"init classifier weights: {init_path}")
+    model = model.to(device)
     optimizer = _make_optimizer(model, cfg)
     epochs = max(1, int(cfg.model.epochs))
     warmup = max(0, int(cfg.model.warmup_epochs))
@@ -796,6 +804,7 @@ def train_classifier(
             "classifier.freeze_mode": cfg.model.freeze_mode,
             "classifier.imbalance": cfg.imbalance.strategy,
             "classifier.selective_aug": str(cfg.augment.selective),
+            "classifier.init_weights": cfg.model.init_weights or "",
         },
     ) as run:
         if log_dataset:

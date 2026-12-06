@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="row g-3 mb-4">
+  <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Батчей</div><div class="metric">{{ summary.total_batches }}</div></div></div></div>
+  <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Изображений</div><div class="metric">{{ summary.total_images }}</div></div></div></div>
+  <div class="col-md-4"><div class="card"><div class="card-body"><div class="text-muted">Фейсингов</div><div class="metric">{{ summary.total_facings }}</div></div></div></div>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-7">
+    <div class="card mb-4">
+      <div class="card-body">
+        <h2 class="h5">Фейсинги по брендам</h2>
+        <canvas id="brandChart" height="120"></canvas>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Последние батчи</h2>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle">
+            <thead><tr><th>ID</th><th>Название</th><th>Статус</th><th>Создан</th><th></th></tr></thead>
+            <tbody>
+            {% for batch in batches %}
+              <tr>
+                <td>{{ batch.id }}</td>
+                <td>{{ batch.name }}</td>
+                <td><span class="badge text-bg-secondary">{{ batch.status }}</span></td>
+                <td>{{ batch.created_at }}</td>
+                <td><a href="/ui/batches/{{ batch.id }}" class="btn btn-sm btn-outline-primary">Открыть</a></td>
+              </tr>
+            {% else %}
+              <tr><td colspan="5" class="text-muted">Пока нет батчей</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="h5">Загрузить фото</h2>
+        <form method="post" action="/ui/upload" enctype="multipart/form-data">
+          <input class="form-control mb-2" type="file" name="files" accept="image/*" multiple required>
+          <input class="form-control mb-2" type="text" name="batch_name" placeholder="Название батча">
+          <div class="row g-2 mb-2">
+            <div class="col"><input class="form-control" type="text" name="store" placeholder="Магазин"></div>
+            <div class="col"><input class="form-control" type="date" name="date"></div>
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Загрузить</button>
+        </form>
+      </div>
+    </div>
+    <div class="card mb-3">
+      <div class="card-body">
+        <h2 class="h5">Загрузить папку</h2>
+        <form method="post" action="/ui/upload" enctype="multipart/form-data">
+          <input class="form-control mb-2" type="file" name="files" webkitdirectory directory multiple required>
+          <button class="btn btn-outline-primary w-100" type="submit">Загрузить структуру</button>
+        </form>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Загрузить ZIP</h2>
+        <form method="post" action="/ui/upload-zip" enctype="multipart/form-data">
+          <input class="form-control mb-2" type="file" name="file" accept=".zip" required>
+          <button class="btn btn-outline-primary w-100" type="submit">Отправить архив</button>
+        </form>
+        <div class="form-text">ZIP через API вернёт JSON; для UI используйте папку или отдельные фото.</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const brands = {{ brands_json|tojson }};
+const ctx = document.getElementById('brandChart');
+if (ctx && brands.length) {
+  new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels: brands.map(x => x.brand),
+      datasets: [{ label: 'Фейсинги', data: brands.map(x => x.count), backgroundColor: '#2f7ed8' }]
+    },
+    options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+  });
+}
+</script>
+{% endblock %}

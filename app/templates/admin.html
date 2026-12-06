@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="h3 mb-4">Администрирование</h1>
+<div class="row g-4">
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Пользователи</h2>
+        <table class="table table-sm">
+          <thead><tr><th>ID</th><th>Email</th><th>Роль</th><th>Активен</th></tr></thead>
+          <tbody>
+          {% for item in users %}
+            <tr><td>{{ item.id }}</td><td>{{ item.email }}</td><td>{{ item.role }}</td><td>{{ item.is_active }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Аудит</h2>
+        <table class="table table-sm">
+          <thead><tr><th>Время</th><th>Пользователь</th><th>Действие</th><th>Объект</th></tr></thead>
+          <tbody>
+          {% for row in audit %}
+            <tr><td>{{ row.created_at }}</td><td>{{ row.user_id }}</td><td>{{ row.action }}</td><td>{{ row.entity }} {{ row.entity_id or "" }}</td></tr>
+          {% else %}
+            <tr><td colspan="4" class="text-muted">Пока пусто</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

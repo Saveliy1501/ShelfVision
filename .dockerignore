@@ -1,0 +1,21 @@
+.git
+.gitignore
+.venv
+venv
+env
+__pycache__
+*.pyc
+.ipynb_checkpoints
+notebooks
+runs
+mlruns
+artifacts
+data
+weights
+DataserV4
+DatasetV5
+DatasetClassificationV1
+DatasetClassificationV2
+Исходники
+Исходники классификации
+Исходники2

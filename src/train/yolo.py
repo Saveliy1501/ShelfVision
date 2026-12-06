@@ -236,6 +236,7 @@ def train_detector(
             device=cfg.detector.device,
             conf=cfg.detector.val_conf,
             split=cfg.data.val_split,
+            batch=cfg.detector.batch,
         )
         mlflow_utils.log_metrics({f"final_val/{k}": v for k, v in val_metrics.items()})
 
@@ -248,6 +249,7 @@ def train_detector(
                 device=cfg.detector.device,
                 conf=cfg.detector.val_conf,
                 split=cfg.data.test_split,
+                batch=cfg.detector.batch,
             )
             mlflow_utils.log_metrics(
                 {f"final_test/{k}": v for k, v in test_metrics.items()}
@@ -299,3 +301,108 @@ def train_detector(
             "experiment_summary.json",
         )
         return summary
+
+
+
+def _metrics_from_results_csv(save_dir: str | Path) -> Dict[str, float]:
+    path = Path(save_dir) / "results.csv"
+    if not path.exists():
+        return {}
+    with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+        rows = list(csv.DictReader(handle))
+    if not rows:
+        return {}
+    row = rows[-1]
+    mapping = {
+        "mAP50": "metrics/mAP50(B)",
+        "mAP50-95": "metrics/mAP50-95(B)",
+        "precision": "metrics/precision(B)",
+        "recall": "metrics/recall(B)",
+    }
+    result: Dict[str, float] = {}
+    for key, column in mapping.items():
+        try:
+            result[key] = float(row[column])
+        except Exception:
+            pass
+    if "precision" in result and "recall" in result:
+        p = result["precision"]
+        r = result["recall"]
+        result["f1"] = 2 * p * r / (p + r) if p + r else 0.0
+    return result
+
+
+def evaluate_detector_checkpoint(
+    weights: str | Path,
+    cfg: ExperimentConfig,
+    data_yaml: str | Path,
+    eval_test: bool = True,
+    run_counting: bool = True,
+) -> Dict[str, Any]:
+    """??????????? ??? ????????? ???????? ??? ?????????? train."""
+    YOLO, RTDETR = _require_ultralytics()
+    model_cls = _model_class(cfg.detector.family, YOLO, RTDETR)
+    data_yaml = Path(data_yaml)
+    model = model_cls(str(weights))
+    save_dir = Path(weights).parent.parent
+    try:
+        val_metrics, _ = validate_detector(
+            model,
+            data_yaml,
+            imgsz=cfg.detector.imgsz,
+            device=cfg.detector.device,
+            conf=cfg.detector.val_conf,
+            split=cfg.data.val_split,
+            batch=1,
+        )
+    except Exception as exc:
+        fallback = _metrics_from_results_csv(save_dir)
+        return {
+            "run_id": "",
+            "save_dir": str(save_dir),
+            "best_weights": str(weights),
+            "model_source": str(weights),
+            "detection_metrics_val": fallback,
+            "detection_metrics_test": {},
+            "counting": None,
+            "data_yaml": str(data_yaml),
+            "evaluation_error": str(exc),
+        }
+    test_metrics: Dict[str, float] = {}
+    if eval_test and cfg.data.test_split:
+        test_metrics, _ = validate_detector(
+            model,
+            data_yaml,
+            imgsz=cfg.detector.imgsz,
+            device=cfg.detector.device,
+            conf=cfg.detector.val_conf,
+            split=cfg.data.test_split,
+            batch=1,
+        )
+    counting: Optional[Dict[str, Any]] = None
+    save_dir = Path(weights).parent.parent
+    if run_counting:
+        counting_split = cfg.data.test_split or cfg.data.val_split
+        images_dir, _ = resolve_split_dirs(cfg.data.dataset_dir, counting_split)
+        if images_dir is not None:
+            counting = evaluate_counting_split(
+                model,
+                cfg.data.dataset_dir,
+                split=counting_split,
+                imgsz=cfg.detector.imgsz,
+                device=cfg.detector.device,
+                conf=cfg.detector.count_conf,
+                iou=cfg.detector.count_iou,
+                max_det=cfg.detector.max_det,
+            )
+            _save_counting_csv(counting, save_dir / "counting_test.csv")
+    return {
+        "run_id": "",
+        "save_dir": str(save_dir),
+        "best_weights": str(weights),
+        "model_source": str(weights),
+        "detection_metrics_val": val_metrics,
+        "detection_metrics_test": test_metrics,
+        "counting": counting,
+        "data_yaml": str(data_yaml),
+    }

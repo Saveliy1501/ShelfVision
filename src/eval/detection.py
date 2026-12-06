@@ -96,6 +96,7 @@ def validate_detector(
     split: str = "val",
     amp: bool = False,
     workers: int = 0,
+    batch: int = 1,
     plots: bool = False,
 ) -> Tuple[Dict[str, float], Any]:
     """Запускает model.val() и возвращает (метрики, результаты).
@@ -114,6 +115,7 @@ def validate_detector(
         verbose=verbose,
         amp=amp,
         workers=workers,
+        batch=batch,
         plots=plots,
     )
     return extract_detection_metrics(results), results

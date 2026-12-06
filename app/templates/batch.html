@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% macro render_tree(nodes) -%}
+  <ul class="tree">
+  {% for node in nodes %}
+    <li>
+      <strong>{{ node.name }}</strong>
+      <span class="badge text-bg-light">{{ node.count }}</span>
+      {% if node.children %}{{ render_tree(node.children) }}{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+{%- endmacro %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h1 class="h3 mb-1">{{ batch.name }}</h1>
+    <div class="text-muted">Батч #{{ batch.id }} · {{ batch.status }}</div>
+  </div>
+  <div class="d-flex gap-2">
+    <form method="post" action="/ui/batches/{{ batch.id }}/delete"
+          onsubmit="return confirm('Удалить батч «{{ batch.name }}» и все его файлы?');">
+      <button class="btn btn-outline-danger" type="submit">Удалить батч</button>
+    </form>
+    <a class="btn btn-outline-secondary" href="/ui">Назад</a>
+  </div>
+</div>
+
+{% if batch.error %}<div class="alert alert-danger">{{ batch.error }}</div>{% endif %}
+
+<div class="row g-3 mb-4">
+  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Фото</div><div class="metric">{{ summary.total_images }}</div></div></div></div>
+  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Обработано</div><div class="metric">{{ summary.processed_images }}</div></div></div></div>
+  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Ошибок</div><div class="metric">{{ summary.failed_images }}</div></div></div></div>
+  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Фейсингов</div><div class="metric">{{ summary.total_facings }}</div></div></div></div>
+</div>
+
+<div class="row g-4">
+  <div class="col-lg-6">
+    <div class="card mb-4">
+      <div class="card-body">
+        <h2 class="h5">Бренды</h2>
+        <table class="table table-sm">
+          <thead><tr><th>Бренд</th><th>Фейсинги</th></tr></thead>
+          <tbody>
+          {% for item in summary.brands %}
+            <tr><td>{{ item.brand }}</td><td>{{ item.count }}</td></tr>
+          {% else %}
+            <tr><td colspan="2" class="text-muted">Пока нет результатов</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <div class="text-muted small">Средняя уверенность бренда: {{ "%.3f"|format(summary.avg_brand_confidence) }}</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Отчёт</h2>
+        <form method="post" action="/ui/reports" class="row g-2">
+          <input type="hidden" name="batch_id" value="{{ batch.id }}">
+          <div class="col">
+            <select class="form-select" name="report_type">
+              <option value="pdf">PDF</option>
+              <option value="xlsx">XLSX</option>
+            </select>
+          </div>
+          <div class="col-auto"><button class="btn btn-primary" type="submit">Скачать</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Папки и подпапки</h2>
+        {% if folders %}{{ render_tree(folders) }}{% else %}<p class="text-muted">Папок нет</p>{% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+{% if images %}
+<div class="card mt-4">
+  <div class="card-body">
+    <h2 class="h5">Фото с рамками</h2>
+    <p class="text-muted small">Зелёные рамки — принятые классификатором фейсинги.</p>
+    <div class="row g-3">
+      {% for image in images %}
+      <div class="col-md-6 col-xl-4">
+        <div class="border rounded p-2 h-100">
+          <a href="/api/images/{{ image.id }}/annotated?width=2000&v=2" target="_blank">
+            <img src="/api/images/{{ image.id }}/annotated?width=700&v=2"
+                 class="img-fluid rounded mb-2" loading="lazy"
+                 alt="{{ image.filename }}">
+          </a>
+          <div class="small text-truncate" title="{{ image.relative_path }}">{{ image.relative_path }}</div>
+          <div class="small text-muted">{{ image.status }}{% if image.error %} · {{ image.error }}{% endif %}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

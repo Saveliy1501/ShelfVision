@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block content %}
+<h1 class="h3 mb-4">Отчёты руководству</h1>
+<div class="row g-4">
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Новый отчёт</h2>
+        <form method="post" action="/ui/reports">
+          <label class="form-label">Батч</label>
+          <select class="form-select mb-2" name="batch_id" required>
+            {% for batch in batches %}
+            <option value="{{ batch.id }}">#{{ batch.id }} · {{ batch.name }} · {{ batch.status }}</option>
+            {% endfor %}
+          </select>
+          <label class="form-label">Формат</label>
+          <select class="form-select mb-3" name="report_type">
+            <option value="pdf">PDF</option>
+            <option value="xlsx">XLSX</option>
+          </select>
+          <button class="btn btn-primary w-100" type="submit">Сформировать и скачать</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Последние отчёты</h2>
+        <table class="table table-sm">
+          <thead><tr><th>ID</th><th>Тип</th><th>Батч</th><th>Дата</th><th></th></tr></thead>
+          <tbody>
+          {% for report in reports %}
+            <tr>
+              <td>{{ report.id }}</td>
+              <td>{{ report.report_type }}</td>
+              <td>{{ report.batch_id or "—" }}</td>
+              <td>{{ report.created_at }}</td>
+              <td><a class="btn btn-sm btn-outline-primary" href="/api/reports/{{ report.id }}/download">Скачать</a></td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="text-muted">Отчётов пока нет</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

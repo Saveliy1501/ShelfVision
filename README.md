@@ -36,19 +36,31 @@ C:\Users\Lenovo\OneDrive\Документы\ShelfVision\   # код
 │   │   └── strategies.py      # freeze / LoRA для HF DETR
 │   ├── compare.py             # сводные таблицы, графики, худшие изображения
 │   ├── infer.py               # инференс и визуализация GT + предсказаний
+│   ├── pipeline.py            # детектор → кропы 512 → классификатор
 │   └── eda.py
+├── app/                       # FastAPI: auth, загрузки, статистика, отчёты
+│   ├── main.py
+│   ├── models.py
+│   ├── routers/
+│   ├── services/
+│   └── templates/
 ├── notebooks/
 │   ├── 01_data.ipynb              # сборка split и версия датасета
 │   ├── 02_detectors.ipynb         # полная матрица YOLO / RT-DETR / HF DETR
 │   ├── 03_report_inference.ipynb  # лидерборд, чемпион, графики, инференс
-│   └── 04_classifier.ipynb        # классификатор, дисбаланс, selective aug
-├── weights/                   # все базовые и SKU-110K веса
+│   ├── 04_classifier.ipynb        # классификатор, дисбаланс, selective aug
+│   └── 05_final_train.ipynb       # финальные V5/V2 модели и связка
+├── weights/                   # базовые и финальные веса
+├── Dockerfile
+├── docker-compose.yml
 ├── requirements.txt
 └── README.md
 
 D:\ShelfVision\                                  # данные
-├── DataserV4\                 # готовый датасет: train/valid/test + data.yaml
-├── DatasetClassificationV1\   # 3622 размеченных кропа 512×512, 11 классов
+├── DataserV4\                 # предыдущий датасет детектора
+├── DatasetV5\                 # финальный датасет детектора, 1 класс Our_brand
+├── DatasetClassificationV1\   # предыдущий датасет классификатора
+├── DatasetClassificationV2\   # финальный датасет классификатора, 512×512
 └── Исходники классификации\   # исходные кропы
 ```
 
@@ -154,8 +166,43 @@ weights/
    ResNet-50d в режиме `full` с `sampler`, test-метрики, F1 по классам,
    leaderboard-графики, quality gate, инференс и экспорт
    `weights/classifier_best.pt` только при достаточном качестве.
+5. `notebooks/05_final_train.ipynb` — финальный детектор на `DatasetV5`,
+   финальный классификатор на `DatasetClassificationV2`, quality gate,
+   экспорт `detector_final.pt` / `classifier_final.pt` и проверка связки.
 
 Всё запускается из ноутбуков. Прогресс и превью смотрите в MLflow UI.
+
+## Веб-приложение
+
+FastAPI + PostgreSQL + локальное хранение файлов.
+
+```powershell
+copy .env.example .env
+docker compose up --build
+```
+
+- UI: `http://localhost:8000`
+- Swagger: `http://localhost:8000/docs`
+- Health: `http://localhost:8000/health`
+
+Роли: `admin`, `manager`, `operator`.
+Стартовый администратор задаётся через `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
+
+Функционал:
+
+- загрузка одного фото, нескольких фото, ZIP и серверной папки;
+- дерево папок и рекурсивные счётчики по брендам;
+- статистика и графики;
+- PDF/XLSX-отчёты;
+- аудит действий и JSON-логирование.
+
+Для локального запуска без Docker:
+
+```powershell
+uvicorn app.main:app --reload
+```
+
+Для локального запуска нужен PostgreSQL и `DATABASE_URL`.
 
 Или из Python:
 

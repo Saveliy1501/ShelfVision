@@ -251,6 +251,7 @@ class ClassifierConfig:
     freeze_mode: str = "full"
     warmup_epochs: int = 2
     pretrained: bool = True
+    init_weights: Optional[str] = None
     # На GTX 1650 AMP для классификатора даёт NaN на первом батче.
     # Детекторы тоже учатся с amp=False; оставляем AMP опциональным.
     amp: bool = False
