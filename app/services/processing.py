@@ -15,6 +15,8 @@ from ..config import (
     CLASSIFIER_WEIGHTS,
     CROP_SIZE,
     DETECTOR_CONF,
+    DETECTOR_CONTAINMENT,
+    DETECTOR_DEDUPE_IOU,
     DETECTOR_IOU,
     DETECTOR_IMGSZ,
     DETECTOR_WEIGHTS,
@@ -22,7 +24,7 @@ from ..config import (
 )
 from ..db import SessionLocal
 from ..models import Batch, Detection, Folder, Image
-from src.pipeline import ShelfVisionPipeline
+from src.sv.inference import ShelfVisionPipeline
 
 
 @lru_cache(maxsize=1)
@@ -42,6 +44,8 @@ def get_pipeline() -> ShelfVisionPipeline:
         classifier_batch_size=CLASSIFIER_BATCH_SIZE,
         brand_confidence=BRAND_CONFIDENCE,
         brand_margin=BRAND_MARGIN,
+        dedupe_iou=DETECTOR_DEDUPE_IOU,
+        containment_threshold=DETECTOR_CONTAINMENT,
     )
 
 

@@ -26,6 +26,8 @@ CLASSIFIER_WEIGHTS = Path(
 )
 DETECTOR_CONF = float(os.getenv("DETECTOR_CONF", "0.25"))
 DETECTOR_IOU = float(os.getenv("DETECTOR_IOU", "0.6"))
+DETECTOR_DEDUPE_IOU = float(os.getenv("DETECTOR_DEDUPE_IOU", "0.50"))
+DETECTOR_CONTAINMENT = float(os.getenv("DETECTOR_CONTAINMENT", "0.60"))
 MAX_DETECTIONS = int(os.getenv("MAX_DETECTIONS", "300"))
 DETECTOR_IMGSZ = int(os.getenv("DETECTOR_IMGSZ", "640"))
 CROP_SIZE = int(os.getenv("CROP_SIZE", "512"))
