@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,8 @@ from ..services.processing import create_batch, process_batch
 from ..services.reports import create_report
 from ..services.stats import (
     batch_summary,
+    folder_hierarchy,
+    folder_image_ids,
     folder_tree,
     overall_summary,
     visible_batch_ids,
@@ -114,7 +116,7 @@ async def ui_upload_zip(
         source_type="zip",
         source_path=str(batch_dir),
         files=saved,
-        name=batch_name or file.filename or "?????",
+        name=batch_name or file.filename or "архив",
         meta={},
     )
     log_action(db, user, "upload_zip_ui", "batch", batch.id, request.client.host if request.client else "")
@@ -127,17 +129,33 @@ async def ui_upload_zip(
 def batch_page(
     request: Request,
     batch_id: int,
+    folder_id: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_ui_user),
 ):
     batch = get_accessible_batch(db, batch_id, user)
+    hierarchy = folder_hierarchy(db, batch_id, folder_id=folder_id)
+    if hierarchy is None:
+        raise HTTPException(status_code=404, detail="Папка не найдена")
+    image_ids = folder_image_ids(db, batch_id, folder_id=folder_id)
     images = (
         db.query(ImageModel)
-        .filter(ImageModel.batch_id == batch_id)
+        .filter(ImageModel.batch_id == batch_id, ImageModel.id.in_(image_ids))
         .order_by(ImageModel.relative_path)
         .limit(100)
         .all()
+        if image_ids
+        else []
     )
+    selected = hierarchy["selected"]["recursive"]
+    summary = {
+        "total_images": selected["images"],
+        "processed_images": selected["processed"],
+        "failed_images": selected["failed"],
+        "total_facings": selected["facings"],
+        "avg_brand_confidence": selected["avg_brand_confidence"],
+        "brands": selected["brands"],
+    }
     return templates.TemplateResponse(
         request=request,
         name="batch.html",
@@ -145,9 +163,13 @@ def batch_page(
             "request": request,
             "user": user,
             "batch": batch,
-            "summary": batch_summary(db, batch_id),
+            "summary": summary,
             "folders": folder_tree(db, batch_id),
+            "hierarchy": hierarchy,
+            "selected": hierarchy["selected"],
             "images": images,
+            "brands_json": selected["brands"],
+            "children_json": hierarchy["series"],
         },
     )
 
@@ -204,13 +226,14 @@ def reports_page(
 def ui_create_report(
     request: Request,
     batch_id: int = Form(...),
+    folder_id: int | None = Form(None),
     report_type: str = Form("pdf"),
     db: Session = Depends(get_db),
     user: User = Depends(get_ui_user),
 ):
     if user.role not in {"admin", "manager"}:
         return RedirectResponse("/ui/reports", status_code=303)
-    report = create_report(db, user.id, batch_id=batch_id, folder_id=None, report_type=report_type)
+    report = create_report(db, user.id, batch_id=batch_id, folder_id=folder_id, report_type=report_type)
     log_action(db, user, "create_report_ui", "report", report.id, request.client.host if request.client else "")
     db.commit()
     return RedirectResponse(f"/api/reports/{report.id}/download", status_code=303)

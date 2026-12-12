@@ -81,4 +81,5 @@ BRAND_MARGIN=0.01
 ## Важно
 
 Веса, `.env`, `runs/`, `mlruns/` и `mlflow.db` не хранятся в git.
+Физически `runs/` и `mlruns/` лежат на `D:\ShelfVision`; в проекте — junction-ссылки.
 Воспроизводимость фиксируется этим файлом, MLflow run ID и SHA-256 весов.

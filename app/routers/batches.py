@@ -1,7 +1,7 @@
 """Просмотр батчей, дерева папок и результатов."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -14,6 +14,7 @@ from ..services.deletion import delete_batch as remove_batch
 from ..services.stats import (
     batch_summary,
     folder_counts,
+    folder_hierarchy,
     folder_tree,
     visible_batch_ids,
 )
@@ -82,9 +83,18 @@ def batch_stats(
     user: User = Depends(get_current_user),
 ):
     get_accessible_batch(db, batch_id, user)
+    if folder_id is None:
+        return {
+            "summary": batch_summary(db, batch_id),
+            "brands": folder_counts(db, batch_id, folder_id=None, recursive=recursive),
+        }
+    data = folder_hierarchy(db, batch_id, folder_id=folder_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Папка не найдена")
     return {
-        "summary": batch_summary(db, batch_id),
-        "brands": folder_counts(db, batch_id, folder_id=folder_id, recursive=recursive),
+        "summary": data["selected"]["recursive"],
+        "brands": data["selected"]["recursive"]["brands"],
+        "hierarchy": data,
     }
 
 

@@ -1,7 +1,7 @@
 """Агрегаты по батчам, папкам и брендам."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import func
@@ -204,3 +204,187 @@ def timeseries(db: Session, batch_ids: Optional[Sequence[int]] = None, days: int
         {"date": str(day), "count": int(count)}
         for day, count in query.all()
     ][-days:]
+
+
+def _empty_stats() -> Dict[str, Any]:
+    return {
+        "images": 0,
+        "processed": 0,
+        "failed": 0,
+        "facings": 0,
+        "brand_counts": Counter(),
+        "brand_conf_sum": 0.0,
+        "detector_conf_sum": 0.0,
+    }
+
+
+def _merge_stats(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+    for key in ("images", "processed", "failed", "facings", "brand_conf_sum", "detector_conf_sum"):
+        target[key] += source[key]
+    target["brand_counts"].update(source["brand_counts"])
+
+
+def _finalize_stats(stats: Dict[str, Any]) -> Dict[str, Any]:
+    total = stats["facings"]
+    brands = [
+        {"brand": brand, "count": int(count)}
+        for brand, count in stats["brand_counts"].most_common()
+    ]
+    return {
+        "images": int(stats["images"]),
+        "processed": int(stats["processed"]),
+        "failed": int(stats["failed"]),
+        "facings": int(total),
+        "unique_brands": len(brands),
+        "avg_brand_confidence": float(stats["brand_conf_sum"] / total) if total else 0.0,
+        "avg_detector_confidence": float(stats["detector_conf_sum"] / total) if total else 0.0,
+        "brands": brands,
+    }
+
+
+def _build_batch_stats(db: Session, batch_id: int):
+    folders = db.query(Folder).filter(Folder.batch_id == batch_id).all()
+    folder_map = {folder.id: folder for folder in folders}
+    children: Dict[Optional[int], List[int]] = defaultdict(list)
+    for folder in folders:
+        children[folder.parent_id].append(folder.id)
+
+    direct: Dict[Optional[int], Dict[str, Any]] = defaultdict(_empty_stats)
+    direct[None]
+    for folder_id in folder_map:
+        direct[folder_id]
+
+    image_rows = (
+        db.query(Image.folder_id, Image.status, func.count(Image.id))
+        .filter(Image.batch_id == batch_id)
+        .group_by(Image.folder_id, Image.status)
+        .all()
+    )
+    for folder_id, status, count in image_rows:
+        stats = direct[folder_id]
+        stats["images"] += int(count)
+        if status == "done":
+            stats["processed"] += int(count)
+        elif status == "error":
+            stats["failed"] += int(count)
+
+    detection_rows = (
+        db.query(
+            Image.folder_id,
+            Detection.brand,
+            func.count(Detection.id),
+            func.sum(Detection.brand_confidence),
+            func.sum(Detection.detector_confidence),
+        )
+        .join(Detection, Detection.image_id == Image.id)
+        .filter(Image.batch_id == batch_id)
+        .group_by(Image.folder_id, Detection.brand)
+        .all()
+    )
+    for folder_id, brand, count, brand_conf_sum, detector_conf_sum in detection_rows:
+        stats = direct[folder_id]
+        stats["facings"] += int(count)
+        stats["brand_counts"][brand] += int(count)
+        stats["brand_conf_sum"] += float(brand_conf_sum or 0.0)
+        stats["detector_conf_sum"] += float(detector_conf_sum or 0.0)
+
+    memo: Dict[Optional[int], Dict[str, Any]] = {}
+
+    def aggregate(folder_id: Optional[int]) -> Dict[str, Any]:
+        if folder_id in memo:
+            return memo[folder_id]
+        stats = _empty_stats()
+        _merge_stats(stats, direct[folder_id])
+        for child_id in children.get(folder_id, []):
+            _merge_stats(stats, aggregate(child_id))
+        memo[folder_id] = stats
+        return stats
+
+    aggregate(None)
+    for folder_id in folder_map:
+        aggregate(folder_id)
+    return folder_map, children, direct, memo
+
+
+def _node_payload(
+    folder_id: Optional[int],
+    folder_map: Dict[int, Folder],
+    direct: Dict[Optional[int], Dict[str, Any]],
+    recursive: Dict[Optional[int], Dict[str, Any]],
+) -> Dict[str, Any]:
+    folder = folder_map.get(folder_id) if folder_id is not None else None
+    return {
+        "folder_id": folder_id,
+        "name": folder.name if folder is not None else "Вся папка",
+        "relative_path": folder.relative_path if folder is not None else "",
+        "depth": folder.depth if folder is not None else 0,
+        "direct": _finalize_stats(direct.get(folder_id, _empty_stats())),
+        "recursive": _finalize_stats(recursive.get(folder_id, _empty_stats())),
+    }
+
+
+def folder_hierarchy(
+    db: Session,
+    batch_id: int,
+    folder_id: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Иерархическая статистика для любой папки батча."""
+    folder_map, children, direct, recursive = _build_batch_stats(db, batch_id)
+    if folder_id is not None and folder_id not in folder_map:
+        return None
+    selected = _node_payload(folder_id, folder_map, direct, recursive)
+    child_ids = children.get(folder_id, []) if folder_id is not None else children.get(None, [])
+    child_payloads = [
+        _node_payload(child_id, folder_map, direct, recursive)
+        for child_id in sorted(child_ids, key=lambda value: folder_map[value].relative_path)
+    ]
+
+    descendants: List[Dict[str, Any]] = []
+    stack = list(reversed(child_ids))
+    while stack:
+        current = stack.pop()
+        descendants.append(_node_payload(current, folder_map, direct, recursive))
+        stack.extend(reversed(children.get(current, [])))
+    descendants.sort(key=lambda item: item["relative_path"])
+
+    breadcrumbs = []
+    current_id = folder_id
+    while current_id is not None:
+        folder = folder_map.get(current_id)
+        if folder is None:
+            break
+        breadcrumbs.append({"folder_id": folder.id, "name": folder.name})
+        current_id = folder.parent_id
+    breadcrumbs.reverse()
+    if folder_id is not None:
+        breadcrumbs.insert(0, {"folder_id": None, "name": "Вся папка"})
+
+    return {
+        "selected": selected,
+        "children": child_payloads,
+        "descendants": descendants,
+        "breadcrumbs": breadcrumbs,
+        "series": [
+            {
+                "folder_id": item["folder_id"],
+                "label": item["name"],
+                "images": item["recursive"]["images"],
+                "processed": item["recursive"]["processed"],
+                "failed": item["recursive"]["failed"],
+                "facings": item["recursive"]["facings"],
+                "avg_brand_confidence": item["recursive"]["avg_brand_confidence"],
+            }
+            for item in child_payloads
+        ],
+    }
+
+
+def folder_image_ids(db: Session, batch_id: int, folder_id: Optional[int] = None) -> List[int]:
+    if folder_id is None:
+        return [row[0] for row in db.query(Image.id).filter(Image.batch_id == batch_id).all()]
+    return [
+        row[0]
+        for row in db.query(Image.id)
+        .filter(Image.batch_id == batch_id, Image.folder_id.in_(_folder_descendants(db, batch_id, folder_id)))
+        .all()
+    ]

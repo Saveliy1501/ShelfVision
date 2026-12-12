@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from ..config import REPORT_DIR
 from ..models import Batch, Report
-from .stats import batch_summary, folder_tree, overall_summary
+from .stats import batch_summary, folder_hierarchy, folder_tree, overall_summary
 
 
 def _flatten_folders(nodes: List[Dict[str, Any]], depth: int = 0) -> List[Dict[str, Any]]:
@@ -43,14 +43,51 @@ def _flatten_folders(nodes: List[Dict[str, Any]], depth: int = 0) -> List[Dict[s
     return rows
 
 
+def _flatten_hierarchy(hierarchy: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for item in hierarchy.get("descendants", []):
+        stats = item["recursive"]
+        rows.append(
+            {
+                "folder": item["name"],
+                "path": item["relative_path"],
+                "count": stats["facings"],
+                "images": stats["images"],
+                "processed": stats["processed"],
+                "failed": stats["failed"],
+                "avg_confidence": stats["avg_brand_confidence"],
+            }
+        )
+    return rows
+
+
 def build_report_data(db: Session, batch_id: Optional[int], folder_id: Optional[int]) -> Dict[str, Any]:
     if batch_id is not None:
         batch = db.get(Batch, batch_id)
         if batch is None:
             raise ValueError("Батч не найден")
-        summary = batch_summary(db, batch_id)
-        folders = folder_tree(db, batch_id)
-        title = f"Отчёт по батчу: {batch.name}"
+        if folder_id is not None:
+            hierarchy = folder_hierarchy(db, batch_id, folder_id=folder_id)
+            if hierarchy is None:
+                raise ValueError("Папка не найдена")
+            selected = hierarchy["selected"]
+            recursive = selected["recursive"]
+            summary = {
+                "total_batches": 1,
+                "total_images": recursive["images"],
+                "processed_images": recursive["processed"],
+                "failed_images": recursive["failed"],
+                "total_facings": recursive["facings"],
+                "brands": recursive["brands"],
+                "avg_brand_confidence": recursive["avg_brand_confidence"],
+            }
+            folders = _flatten_hierarchy(hierarchy)
+            title = f"Отчёт по папке: {selected['relative_path'] or selected['name']}"
+        else:
+            summary = batch_summary(db, batch_id)
+            hierarchy = folder_hierarchy(db, batch_id, folder_id=None)
+            folders = _flatten_hierarchy(hierarchy) if hierarchy is not None else []
+            title = f"Отчёт по батчу: {batch.name}"
     else:
         summary = overall_summary(db)
         folders = []
@@ -59,7 +96,7 @@ def build_report_data(db: Session, batch_id: Optional[int], folder_id: Optional[
         "title": title,
         "summary": summary,
         "brands": summary.get("brands", []),
-        "folders": _flatten_folders(folders),
+        "folders": folders,
     }
 
 
@@ -153,10 +190,17 @@ def generate_pdf(data: Dict[str, Any], output: Path) -> Path:
         )
         story.extend([Paragraph("Бренды", styles["Heading2"]), brand_table, Spacer(1, 0.4 * cm)])
     if data["folders"]:
-        rows = [["Папка", "Путь", "Фейсинги"]] + [
-            [item["folder"], item["path"], item["count"]] for item in data["folders"][:100]
+        rows = [["Папка", "Путь", "Фото", "Фейсинги", "Ср. conf."]] + [
+            [
+                item["folder"],
+                item["path"],
+                item.get("images", ""),
+                item["count"],
+                f"{item.get('avg_confidence', 0):.2f}",
+            ]
+            for item in data["folders"][:100]
         ]
-        folder_table = Table(rows, colWidths=[6 * cm, 7 * cm, 3 * cm], repeatRows=1)
+        folder_table = Table(rows, colWidths=[4 * cm, 6 * cm, 1.7 * cm, 2.3 * cm, 2.2 * cm], repeatRows=1)
         folder_table.setStyle(
             TableStyle(
                 [
@@ -197,9 +241,15 @@ def generate_xlsx(data: Dict[str, Any], output: Path) -> Path:
         brands.append([item["brand"], item["count"]])
 
     folders = wb.create_sheet("Папки")
-    folders.append(["Папка", "Путь", "Фейсинги"])
+    folders.append(["Папка", "Путь", "Фото", "Фейсинги", "Ср. confidence"])
     for item in data["folders"]:
-        folders.append([item["folder"], item["path"], item["count"]])
+        folders.append([
+            item["folder"],
+            item["path"],
+            item.get("images", ""),
+            item["count"],
+            item.get("avg_confidence", ""),
+        ])
 
     wb.save(output)
     return output

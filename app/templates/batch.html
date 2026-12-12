@@ -1,11 +1,14 @@
 {% extends "base.html" %}
-{% macro render_tree(nodes) -%}
+{% macro render_tree(nodes, batch_id, current_folder_id) -%}
   <ul class="tree">
   {% for node in nodes %}
     <li>
-      <strong>{{ node.name }}</strong>
+      <a href="/ui/batches/{{ batch_id }}{% if node.folder_id %}?folder_id={{ node.folder_id }}{% endif %}"
+         class="{% if node.folder_id == current_folder_id %}fw-bold text-decoration-none{% endif %}">
+        {{ node.name }}
+      </a>
       <span class="badge text-bg-light">{{ node.count }}</span>
-      {% if node.children %}{{ render_tree(node.children) }}{% endif %}
+      {% if node.children %}{{ render_tree(node.children, batch_id, current_folder_id) }}{% endif %}
     </li>
   {% endfor %}
   </ul>
@@ -14,7 +17,10 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
   <div>
     <h1 class="h3 mb-1">{{ batch.name }}</h1>
-    <div class="text-muted">Батч #{{ batch.id }} · {{ batch.status }}</div>
+    <div class="text-muted">
+      Батч #{{ batch.id }} · {{ batch.status }}
+      {% if selected.relative_path %} · {{ selected.relative_path }}{% endif %}
+    </div>
   </div>
   <div class="d-flex gap-2">
     <form method="post" action="/ui/batches/{{ batch.id }}/delete"
@@ -27,15 +33,85 @@
 
 {% if batch.error %}<div class="alert alert-danger">{{ batch.error }}</div>{% endif %}
 
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    {% if hierarchy.breadcrumbs %}
+      {% for crumb in hierarchy.breadcrumbs %}
+        {% if not loop.last %}
+        <li class="breadcrumb-item">
+          <a href="/ui/batches/{{ batch.id }}{% if crumb.folder_id %}?folder_id={{ crumb.folder_id }}{% endif %}">{{ crumb.name }}</a>
+        </li>
+        {% else %}
+        <li class="breadcrumb-item active" aria-current="page">{{ crumb.name }}</li>
+        {% endif %}
+      {% endfor %}
+    {% else %}
+      <li class="breadcrumb-item active" aria-current="page">Вся папка</li>
+    {% endif %}
+  </ol>
+</nav>
+
 <div class="row g-3 mb-4">
-  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Фото</div><div class="metric">{{ summary.total_images }}</div></div></div></div>
-  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Обработано</div><div class="metric">{{ summary.processed_images }}</div></div></div></div>
-  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Ошибок</div><div class="metric">{{ summary.failed_images }}</div></div></div></div>
-  <div class="col-md-3"><div class="card"><div class="card-body"><div class="text-muted">Фейсингов</div><div class="metric">{{ summary.total_facings }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Фото</div><div class="metric">{{ summary.total_images }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Обработано</div><div class="metric">{{ summary.processed_images }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Ошибок</div><div class="metric">{{ summary.failed_images }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Фейсингов</div><div class="metric">{{ summary.total_facings }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Брендов</div><div class="metric">{{ selected.recursive.unique_brands }}</div></div></div></div>
+  <div class="col-md-2"><div class="card"><div class="card-body"><div class="text-muted">Ср. confidence</div><div class="metric">{{ "%.2f"|format(summary.avg_brand_confidence) }}</div></div></div></div>
+</div>
+
+<div class="row g-4 mb-4">
+  <div class="col-lg-7">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Фейсинги по подпапкам</h2>
+        {% if hierarchy.children %}
+        <canvas id="childrenChart" height="130"></canvas>
+        {% else %}
+        <p class="text-muted mb-0">В выбранной папке нет подпапок.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Бренды в выбранной папке</h2>
+        {% if summary.brands %}
+        <canvas id="brandChart" height="130"></canvas>
+        {% else %}
+        <p class="text-muted mb-0">Пока нет результатов.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="row g-4">
   <div class="col-lg-6">
+    <div class="card mb-4">
+      <div class="card-body">
+        <h2 class="h5">Подпапки</h2>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle">
+            <thead><tr><th>Папка</th><th>Фото</th><th>Фейсинги</th><th>Ср. conf.</th><th></th></tr></thead>
+            <tbody>
+            {% for child in hierarchy.children %}
+              <tr>
+                <td><a href="/ui/batches/{{ batch.id }}?folder_id={{ child.folder_id }}">{{ child.name }}</a></td>
+                <td>{{ child.recursive.images }}</td>
+                <td>{{ child.recursive.facings }}</td>
+                <td>{{ "%.2f"|format(child.recursive.avg_brand_confidence) }}</td>
+                <td><a class="btn btn-sm btn-outline-primary" href="/ui/batches/{{ batch.id }}?folder_id={{ child.folder_id }}">Открыть</a></td>
+              </tr>
+            {% else %}
+              <tr><td colspan="5" class="text-muted">Подпапок нет</td></tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
     <div class="card mb-4">
       <div class="card-body">
         <h2 class="h5">Бренды</h2>
@@ -49,7 +125,6 @@
           {% endfor %}
           </tbody>
         </table>
-        <div class="text-muted small">Средняя уверенность бренда: {{ "%.3f"|format(summary.avg_brand_confidence) }}</div>
       </div>
     </div>
     <div class="card">
@@ -57,6 +132,9 @@
         <h2 class="h5">Отчёт</h2>
         <form method="post" action="/ui/reports" class="row g-2">
           <input type="hidden" name="batch_id" value="{{ batch.id }}">
+          {% if selected.folder_id %}
+          <input type="hidden" name="folder_id" value="{{ selected.folder_id }}">
+          {% endif %}
           <div class="col">
             <select class="form-select" name="report_type">
               <option value="pdf">PDF</option>
@@ -69,12 +147,37 @@
     </div>
   </div>
   <div class="col-lg-6">
-    <div class="card">
+    <div class="card mb-4">
       <div class="card-body">
-        <h2 class="h5">Папки и подпапки</h2>
-        {% if folders %}{{ render_tree(folders) }}{% else %}<p class="text-muted">Папок нет</p>{% endif %}
+        <h2 class="h5">Дерево папок</h2>
+        {% if folders %}
+          {{ render_tree(folders, batch.id, selected.folder_id) }}
+        {% else %}
+          <p class="text-muted mb-0">Папок нет</p>
+        {% endif %}
       </div>
     </div>
+    {% if hierarchy.descendants %}
+    <div class="card">
+      <div class="card-body">
+        <h2 class="h5">Все подпапки</h2>
+        <div class="table-responsive" style="max-height: 420px; overflow-y: auto;">
+          <table class="table table-sm align-middle">
+            <thead><tr><th>Путь</th><th>Фото</th><th>Фейсинги</th></tr></thead>
+            <tbody>
+            {% for item in hierarchy.descendants %}
+              <tr>
+                <td><a href="/ui/batches/{{ batch.id }}?folder_id={{ item.folder_id }}">{{ item.relative_path }}</a></td>
+                <td>{{ item.recursive.images }}</td>
+                <td>{{ item.recursive.facings }}</td>
+              </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    {% endif %}
   </div>
 </div>
 
@@ -101,4 +204,45 @@
   </div>
 </div>
 {% endif %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+const children = {{ children_json|tojson }};
+const brands = {{ brands_json|tojson }};
+const childrenCtx = document.getElementById('childrenChart');
+if (childrenCtx && children.length) {
+  new Chart(childrenCtx, {
+    type: 'bar',
+    data: {
+      labels: children.map(x => x.label),
+      datasets: [{
+        label: 'Фейсинги',
+        data: children.map(x => x.facings),
+        backgroundColor: '#2f7ed8'
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true } }
+    }
+  });
+}
+const brandCtx = document.getElementById('brandChart');
+if (brandCtx && brands.length) {
+  new Chart(brandCtx, {
+    type: 'bar',
+    data: {
+      labels: brands.map(x => x.brand),
+      datasets: [{
+        label: 'Фейсинги',
+        data: brands.map(x => x.count),
+        backgroundColor: '#2f7ed8'
+      }]
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true } }
+    }
+  });
+}
+</script>
 {% endblock %}

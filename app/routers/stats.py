@@ -1,7 +1,7 @@
 """Статистика и графики."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -11,6 +11,7 @@ from ..services.access import get_accessible_batch
 from ..services.stats import (
     batch_summary,
     folder_counts,
+    folder_hierarchy,
     folder_tree,
     overall_summary,
     timeseries,
@@ -51,6 +52,20 @@ def stats_batch_brands(
     return folder_counts(db, batch_id, folder_id=folder_id, recursive=recursive)
 
 
+@router.get("/batches/{batch_id}/hierarchy")
+def stats_batch_hierarchy(
+    batch_id: int,
+    folder_id: int | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    get_accessible_batch(db, batch_id, user)
+    data = folder_hierarchy(db, batch_id, folder_id=folder_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Папка не найдена")
+    return data
+
+
 @router.get("/batches/{batch_id}/folders")
 def stats_batch_folders(
     batch_id: int,
@@ -70,12 +85,13 @@ def stats_folder(
     user: User = Depends(get_current_user),
 ):
     get_accessible_batch(db, batch_id, user)
-    folder = db.get(Folder, folder_id)
-    if folder is None or folder.batch_id != batch_id:
-        return {"brands": [], "summary": batch_summary(db, batch_id)}
+    data = folder_hierarchy(db, batch_id, folder_id=folder_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Папка не найдена")
     return {
         "folder_id": folder_id,
-        "relative_path": folder.relative_path,
-        "brands": folder_counts(db, batch_id, folder_id=folder_id, recursive=recursive),
-        "summary": batch_summary(db, batch_id),
+        "relative_path": data["selected"]["relative_path"],
+        "brands": data["selected"]["recursive"]["brands"],
+        "summary": data["selected"]["recursive"],
+        "hierarchy": data,
     }

@@ -1,70 +1,300 @@
 # ShelfVision
 
-Детектор фейсингов собственной продукции на полках + классификатор брендов.
+**Система контроля выкладки товаров на полках по фотографии.**
 
-Детектор находит объекты класса `Our_brand`, классификатор определяет бренд
-каждого кропа. Результат — количество фейсингов по брендам, аннотированные
-изображения, статистика и отчёты в FastAPI-приложении.
+ShelfVision находит на снимке фейсинги — отдельные товары на полке конкретной фирмы импортера — определяет
+бренд каждого товара и считает количество по каждому бренду. Результат доступен
+в веб-интерфейсе: счётчики, статистика, аннотированные фото и PDF/XLSX-отчёты.
 
-Текущая финальная прод-версия: **`prod-v1.0.0`**. Модели, пороги и контрольные
-суммы весов зафиксированы в [`PRODUCTION.md`](PRODUCTION.md).
+Проект решает прикладную задачу мерчандайзинга: быстро проверить, сколько
+товаров и каких брендов реально стоит на полке, без ручного пересчёта по фото.
 
-## Структура
+---
+
+## Проблема
+
+Ручной аудит полки по фотографиям плохо масштабируется:
+
+- товаров много, они похожи, часть стоит частично;
+- бренды легко перепутать;
+- один и тот же товар можно посчитать дважды;
+- нужна история проверок и отчёты;
+- разметка и проверка результатов должны быть воспроизводимыми.
+
+Нужна система, которая по одному фото полки выдаёт понятный результат:
+**сколько фейсингов каждого бренда найдено и где именно они находятся**.
+
+---
+
+## Решение
+
+Система построена как две последовательные модели:
+
+```text
+Фото полки
+   ↓
+YOLO11s — детектор фейсингов
+   ↓
+кропы 512×512
+   ↓
+EfficientNetV2-S — классификатор брендов
+   ↓
+постобработка: пороги и дедупликация боксов
+   ↓
+FastAPI: счётчики, аннотированные фото, статистика, отчёты
+```
+
+Почему две модели:
+
+- детектор отвечает на вопрос **«где находится товар»**;
+- классификатор — **«какой это бренд»**;
+- это позволяет независимо улучшать детекцию и распознавание брендов;
+- классификатор можно дообучать и проверять на кропах без переобучения детектора.
+
+---
+
+## Данные
+
+Разметка выполнялась в **Roboflow**:
+
+- для детектора — bounding boxes класса `Our_brand`;
+- для классификатора — кропы, разложенные по папкам брендов;
+- экспорт использовался в форматах YOLO и classification dataset.
+
+Из имён файлов Roboflow извлекается `source_id`, чтобы фото одного исходника
+не попадали одновременно в train/valid/test.
+
+### Датасеты
+
+| Датасет | Назначение | Размер |
+|---|---|---|
+| `DatasetV5.5` | детектор, 1 класс `Our_brand` | 1063 изображения, 15 945 боксов |
+| `DatasetClassificationV3.5` | классификатор, 11 брендов | 3825 кропов |
+
+Детектор:
+
+- train 730 / valid 153 / test 180;
+- group split по `source_id`.
+
+Классификатор:
+
+- train ≈ 2854 / valid 464 / test 507;
+- 11 классов + `Unlabeled` (исключается);
+- выраженный дисбаланс: от 842 примеров `Dr Korner круглые` до 33 примеров
+  `Sante круглые` в train.
+
+### Проверка качества данных
+
+Для старых `DatasetV5` и `DatasetClassificationV2` были найдены утечки:
+
+- source_id-пересечения между split'ами;
+- near-duplicate кропы;
+- из-за этого старые метрики были завышены.
+
+В новых V5.5/V3.5 проверка даёт:
+
+- 0 exact duplicates;
+- 0 source_id leakage;
+- 0 near-duplicate leakage.
+
+Проверка выполняется по SHA-256, source_id и dHash/Hamming.
+
+---
+
+## Модели
+
+### Детектор
+
+- **YOLO11s**, 1 класс `Our_brand`;
+- `imgsz=640`, `batch=2`, `amp=False`, `workers=0`;
+- 150 эпох;
+- усиленная аугментация: HSV, rotation, scale, shear, perspective, mosaic,
+  mixup, copy_paste.
+
+Сравнивались:
+
+- YOLO11n/s на COCO и SKU-110K;
+- режимы full / partial / backbone / aggressive;
+- RT-DETR-L;
+- HF DETR ResNet-50 с full / decoder_only / backbone / LoRA.
+
+Финальный выбор — YOLO11s: лучший баланс точности, скорости и памяти на GTX 1650.
+
+Метрики на test:
+
+| Метрика | Значение |
+|---|---:|
+| mAP50 | `0.9449` |
+| mAP50-95 | `0.5537` |
+| precision | `0.9115` |
+| recall | `0.8977` |
+| counting MAE | `1.83` |
+| counting exact match | `0.5889` |
+
+### Классификатор
+
+- **EfficientNetV2-S**, 11 брендов;
+- `image_size=384`;
+- AdamW, cosine scheduler, label smoothing `0.05`;
+- `sampler_loss` — WeightedRandomSampler + weighted CrossEntropy;
+- selective augmentation для миноритарных классов.
+
+Сравнивались:
+
+- ConvNeXt-Tiny;
+- Swin-T;
+- EfficientNetV2-S;
+- ResNet-50d.
+
+Лучший test macro F1 — у EfficientNetV2-S. ConvNeXt-Tiny сохранён как
+альтернативная архитектура и резервный чекпоинт.
+
+Метрики EfficientNetV2-S на test:
+
+| Метрика | Значение |
+|---|---:|
+| accuracy | `0.9980` |
+| balanced accuracy | `0.9978` |
+| macro F1 | `0.9978` |
+| top-3 accuracy | `1.0` |
+
+### Постобработка
+
+- **Deduplication** — NMS по IoU `0.50` + подавление вложенных боксов по
+  `intersection / min(area) > 0.60`.
+- **Thresholds** — отдельные пороги для детектора и классификатора.
+
+---
+
+## Как улучшали результат
+
+1. **Нашли утечки в старых данных**
+   - пересобрали датасеты через group split;
+   - добавили проверки SHA-256, source_id и near-duplicate.
+
+2. **Сравнили архитектуры**
+   - детектор: YOLO / RT-DETR / HF DETR и freeze-режимы;
+   - классификатор: ConvNeXt / Swin / EfficientNetV2 / ResNet-50d.
+
+3. **Усилили аугментацию**
+   - для детектора — сильнее геометрия, цвет, mosaic, mixup, copy_paste;
+   - для классификатора — selective augmentation для миноритарных классов.
+
+4. **Добавили балансировку классов**
+   - WeightedRandomSampler;
+   - взвешенный CrossEntropy;
+   - ablation baseline / sampler / loss / sampler_loss.
+
+5. **Настроили постобработку**
+   - убрали вложенные и повторные боксы;
+   - подобрали пороги на test.
+
+6. **Попробовали hard negatives / класс `Background`**
+   - эксперимент не пошёл в прод: на реальных кропах модель отклоняла
+     настоящие товары;
+   - причины и метрики зафиксированы в `05_model_selection.ipynb`.
+
+7. **Переписали инженерную часть**
+   - старый код был размазан по десяткам файлов и ноутбуков;
+   - новый пайплайн — компактный `src/sv`;
+   - обучение и инференс используют одни и те же правила;
+   - MLflow сохраняет историю экспериментов и веса.
+
+---
+
+## Результаты
+
+| Компонент | Модель | Ключевая метрика |
+|---|---|---:|
+| Детектор | YOLO11s V5.5 | mAP50 `0.9449`, mAP50-95 `0.5537` |
+| Классификатор | EfficientNetV2-S V3.5 | test macro F1 `0.9978` |
+
+Старые V5/V2 сохранены как история, но их метрики нельзя сравнивать с новыми
+из-за утечек в исходных датасетах.
+
+---
+
+## Стек
+
+- Python 3.11;
+- PyTorch / torchvision / timm;
+- Ultralytics YOLO;
+- MLflow;
+- FastAPI + PostgreSQL;
+- Docker Compose;
+- Roboflow для разметки и экспорта данных.
+
+---
+
+## Структура проекта
 
 ```text
 ShelfVision/
 ├── src/sv/
-│   ├── config.py        # DetectorRun / ClassifierRun и пресеты
-│   ├── data.py          # данные, leakage, group-split, подсчёт
-│   ├── tracking.py      # MLflow
-│   ├── detector.py      # обучение YOLO + test-метрики
-│   ├── classifier.py    # обучение классификатора + test-метрики
-│   ├── inference.py     # детектор -> кропы 512 -> классификатор
-│   ├── hard_negatives.py# эксперимент с классом Background
-│   ├── tune_detector.py # свип порогов детектора
-│   └── tune_pipeline.py # свип детектора + классификатора
+│   ├── config.py          # DetectorRun / ClassifierRun
+│   ├── data.py            # данные, leakage, group split, подсчёт
+│   ├── tracking.py        # MLflow
+│   ├── detector.py        # обучение YOLO
+│   ├── classifier.py      # обучение классификатора
+│   ├── inference.py       # детектор → кропы → классификатор → постобработка
+│   ├── hard_negatives.py  # эксперимент с Background
+│   ├── tune_detector.py   # свип порогов детектора
+│   └── tune_pipeline.py   # свип детектора и классификатора
 ├── notebooks/
 │   ├── 01_data.ipynb
 │   ├── 02_detector.ipynb
 │   ├── 03_classifier.ipynb
 │   ├── 04_inference.ipynb
-│   ├── 05_model_selection.ipynb  # отчёт по выбору моделей и неудачным опытам
-│   └── 06_classifier_finetune.ipynb  # hard negatives + ConvNeXt/EfficientNet
-├── app/                 # FastAPI + PostgreSQL + UI
-├── weights/             # базовые и финальные веса
-├── runs/                # чекпоинты обучения
-├── PRODUCTION.md         # финальный прод-конфиг и контрольные суммы
+│   ├── 05_model_selection.ipynb
+│   └── 06_classifier_finetune.ipynb
+├── app/                   # FastAPI, PostgreSQL, UI
+├── weights/               # базовые и финальные веса
+├── runs/                  # чекпоинты обучения
+├── PRODUCTION.md          # финальная прод-связка
 ├── Dockerfile
 ├── docker-compose.yml
 └── requirements.txt
 ```
 
-## Данные
+---
 
-Новые датасеты без утечек:
+## Ноутбуки
 
-* `D:\ShelfVision\DatasetV5.5` — детектор, 1 класс `Our_brand`.
-  Group-split по `source_id`: train 730 / valid 153 / test 180.
-* `D:\ShelfVision\DatasetClassificationV3.5` — классификатор, 11 классов
-  + `Unlabeled` (исключается), кропы 512×512.
-  train 2854 / valid 464 / test 507.
+1. `01_data.ipynb` — проверка структуры, классов, дубликатов и утечек.
+2. `02_detector.ipynb` — обучение YOLO11s на V5.5.
+3. `03_classifier.ipynb` — обучение базового классификатора на V3.5.
+4. `04_inference.ipynb` — проверка связки и визуализация.
+5. `05_model_selection.ipynb` — read-only отчёт по MLflow, лидерборды,
+   неудачные эксперименты и свип порогов.
+6. `06_classifier_finetune.ipynb` — hard negatives, ConvNeXt/EfficientNet
+   и сравнение архитектур.
 
-Проверка: 0 exact duplicates, 0 source_id leakage, 0 near-duplicate leakage.
+---
 
-Старые `DatasetV5` и `DatasetClassificationV2` содержат утечки между split'ами.
-Их метрики не сравнимы с новыми и не должны использоваться для финальных выводов.
+## MLflow
 
-## Прод-версия
+Tracking — SQLite `mlflow.db`, артефакты — `mlruns/`. Физически `runs/` и `mlruns/` перенесены на `D:\ShelfVision`; в проекте оставлены junction-ссылки, чтобы MLflow и пути обучения работали без изменений.
 
-`prod-v1.0.0` — финальная связка:
+```powershell
+mlflow ui --backend-store-uri sqlite:///mlflow.db
+```
 
-- детектор **YOLO11s V5.5**;
-- классификатор **EfficientNetV2-S V3.5**, 11 классов, без `Background`.
+Логируются:
 
-Пороги и контрольные суммы весов описаны в [`PRODUCTION.md`](PRODUCTION.md).
-Старые веса V5/V2 и эксперимент с `Background` сохранены отдельно.
+- параметры запуска;
+- git-commit;
+- версия датасета;
+- метрики по эпохам;
+- mAP / counting MAE / accuracy / macro F1;
+- confusion matrix;
+- classification report;
+- веса `best.pt`.
 
-## Установка
+Исторические run'ы не удаляются: по ним можно показать, как выбиралась модель.
+
+---
+
+## Быстрый старт
 
 ```powershell
 conda create -n shelfvision python=3.11 -y
@@ -74,52 +304,14 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 pip install -r requirements.txt
 ```
 
-Для GTX 1650 4 ГБ используйте `amp=False`, `workers=0` для детектора,
-`workers=2` только для train классификатора.
+Для GTX 1650 4 ГБ:
 
-## Обучение
+- `amp=False`;
+- детектор — `workers=0`;
+- классификатор — `workers=2` только для train;
+- при OOM уменьшить batch или закрыть Steam/Chrome.
 
-Из ноутбуков:
-
-1. `01_data.ipynb` — проверить структуру, классы и отсутствие leakage.
-2. `02_detector.ipynb` — обучить `detector_final_v5_5` (YOLO11s, 150 эпох).
-3. `03_classifier.ipynb` — обучить `classifier_final_v3_5`
-   (ConvNeXt-Tiny, 30 эпох, `image_size=384`).
-4. `04_inference.ipynb` — проверить связку и визуализацию.
-5. `05_model_selection.ipynb` — read-only отчёт по MLflow: старые и новые
-   run'ы, лидерборды детектора и классификатора, пометка leaky-датасетов.
-   Результаты также сохраняются в `artifacts/model_selection/`.
-6. `06_classifier_finetune.ipynb` — эксперименты с hard negatives,
-   ConvNeXt-Tiny и EfficientNetV2-S. Прод-модель выбирается по результатам
-   `05_model_selection` и фиксируется в `PRODUCTION.md`.
-
-Из Python:
-
-```python
-from src.sv.config import ClassifierRun, DetectorRun
-from src.sv.classifier import train_classifier
-from src.sv.detector import train_detector
-
-det = train_detector(DetectorRun(name="detector_final_v5_5", epochs=150, batch=2, amp=False, workers=0))
-clf = train_classifier(ClassifierRun(name="classifier_final_v3_5", epochs=30, batch=8, amp=False, workers=2))
-```
-
-Имена, начинающиеся с `detector_final` / `classifier_final`, автоматически
-копируют лучший чекпоинт в `weights/detector_final.pt` /
-`weights/classifier_final.pt`.
-
-## MLflow
-
-Tracking — SQLite (`mlflow.db`), артефакты — `mlruns/`. Исторические run'ы
-(включая leaky V5/V2) сохраняются для демонстрации выбора модели.
-
-```powershell
-mlflow ui --backend-store-uri sqlite:///mlflow.db
-```
-
-Каждый run логирует параметры, git-commit, `dataset_report.json`, метрики
-эпох, test mAP / counting MAE или accuracy / macro F1, confusion matrix,
-classification report и веса.
+---
 
 ## Веб-приложение
 
@@ -128,20 +320,63 @@ copy .env.example .env
 docker compose up --build
 ```
 
-* UI: `http://localhost:8000`
-* Swagger: `http://localhost:8000/docs`
-* Health: `http://localhost:8000/health`
+- UI: `http://localhost:8000`
+- Swagger: `http://localhost:8000/docs`
+- Health: `http://localhost:8000/health`
 
-Стартовый администратор: `admin@shelfvision.ru` / `admin12345`
-(меняется через `.env`).
+Стартовый администратор:
 
-Функционал: загрузка одного фото, нескольких фото, ZIP и серверной папки;
-дерево папок; счётчики по брендам; статистика; PDF/XLSX-отчёты; роли
-`admin` / `manager` / `operator`; аудит и JSON-логи; удаление батчей;
-аннотированные изображения.
-
-Для локального запуска нужен PostgreSQL и `DATABASE_URL`:
-
-```powershell
-uvicorn app.main:app --reload
+```text
+admin@shelfvision.ru / admin12345
 ```
+
+Функционал:
+
+- загрузка одного фото, набора файлов, ZIP и серверной папки;
+- дерево папок;
+- счётчики по брендам;
+- статистика и графики;
+- PDF/XLSX-отчёты;
+- роли `admin` / `manager` / `operator`;
+- аудит действий;
+- удаление батчей;
+- аннотированные изображения.
+
+---
+
+## Текущая прод-связка
+
+- детектор — YOLO11s V5.5;
+- классификатор — EfficientNetV2-S V3.5;
+- дедупликация боксов включена;
+- пороги и контрольные суммы — в `PRODUCTION.md`.
+
+---
+
+## Ограничения
+
+- модель обучена на ограниченном наборе полок и брендов;
+- возможно появление товаров вне 11 классов;
+- `Background`-эксперимент не вошёл в прод из-за domain mismatch;
+- итоговое качество зависит от качества и однородности разметки в Roboflow;
+- на 4 ГБ GPU обучение требует аккуратного batch и очистки CUDA-кэша.
+
+---
+
+## Итог
+
+Проект закрывает полный цикл:
+
+```text
+разметка в Roboflow
+→ подготовка и проверка данных
+→ обучение детектора и классификатора
+→ MLflow-эксперименты
+→ постобработка и пороги
+→ FastAPI-сервис
+→ отчёты и визуальная проверка
+```
+
+Главный результат — воспроизводимый пайплайн, который не просто выдаёт
+«красивую метрику», а умеет считать фейсинги на реальных фотографиях полки
+и объяснять, как была выбрана каждая модель.
